@@ -139,6 +139,22 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(self.run_cli(*self.month, "--quiet"), first)
             self.assertEqual(quiet.getvalue(), "")
 
+    def test_one_position_per_game_before_limit(self):
+        path = self.root / "games.pgn"
+        first = PGN.replace("Qh4#", "Nc6 { [%eval 0] } 3. a3 { [%eval #-1] } Qh4#")
+        second = PGN.replace("example1", "example2").replace("f3", "f4")
+        path.write_text(first + "\n" + second)
+        options = ["--pgn", str(path), "--max-acpl", "1000", "--limit", "2"]
+
+        def links(*extra):
+            return [json.loads(line)["url"] for line in self.run_cli(*options, *extra).splitlines()]
+
+        self.assertEqual(len(links("--allow-same-game", "--limit", "1")), 1)
+        self.assertEqual(links("--allow-same-game"),
+                         ["https://lichess.org/example1#3", "https://lichess.org/example1#5"])
+        self.assertEqual(links(),
+                         ["https://lichess.org/example1#3", "https://lichess.org/example2#3"])
+
     def test_local_changes_and_limit(self):
         path = self.root / "games.pgn"
         path.write_text(PGN)

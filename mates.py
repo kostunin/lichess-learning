@@ -440,6 +440,8 @@ def arguments(argv=None):
     parser.add_argument("--max-acpl", type=int, default=40, help="Per player, excluding triggering blunder (40)")
     parser.add_argument("--blunder-cp", type=int, default=300, help="Minimum loss for a blunder (300)")
     parser.add_argument("--nodes", type=int, default=250000, help="Search budget per candidate (250000)")
+    parser.add_argument("--allow-same-game", action="store_true",
+                        help="Collect multiple distinct positions per game (default one)")
     parser.add_argument("--limit", type=int, help="Stop after this many unique positions")
     args = root.parse_args(argv)
     if args.render_cache_file:
@@ -471,8 +473,12 @@ def arguments(argv=None):
 
 def select(args, history=None):
     seen = set()
+    selected_games = set()
     with source(args) as (stream, bar):
         for game in games(stream, args):
+            site = game.headers["Site"]
+            if site in selected_games:
+                continue
             for result in analyse(game, args):
                 key = position_key(result["fen"])
                 if history is not None and history.execute(
@@ -485,6 +491,9 @@ def select(args, history=None):
                 target = f"/{args.limit}" if args.limit else ""
                 bar.set_postfix_str(f"{len(seen)}{target} selected", refresh=False)
                 yield json.dumps(result) + "\n"
+                if not args.allow_same_game:
+                    selected_games.add(site)
+                    break
                 if len(seen) == args.limit:
                     break
             if len(seen) == args.limit:

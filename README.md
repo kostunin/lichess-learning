@@ -77,6 +77,11 @@ and wait for synchronization to finish before switching.
 
 ## Selection criteria
 
+With `--month` or `--pgn`, the collector takes the first eligible unique
+position from each game and continues until it reaches `--limit` or runs out
+of games. Add `--allow-same-game` to collect multiple distinct positions
+from a game. Rendering an existing `--jsonl` file preserves its game selection.
+
 Each JSON line contains a unique position (FEN), a link to the game at
 that position, a verified solution in SAN and UCI, ratings and quality metrics.
 The solution can differ from what the players played.
