@@ -10,7 +10,7 @@ first matching position.
 
 ```sh
 python -m pip install -e .
-lichess-training mates --month 2013-01 --mate 2 --pieces 17 --piece rook \
+lichess-training mates --month 2013-01 --mate 2 --min-pieces 12 --max-pieces 17 --piece rook \
   --blunders 1 --speed blitz --min-rating 1500 --limit 1 > mates.jsonl
 ```
 
@@ -41,6 +41,40 @@ and modification time. PDF layout and output path do not affect selection.
 - Use `--refresh` to download the month again and rebuild the requested
   selection. Other saved selections remain unchanged.
 
+### Continue a worksheet series
+
+Add `--cache-render` to skip repeats within a PDF and across successful runs.
+For example, print the first six puzzles and then the next six.
+
+```sh
+lichess-training mates --jsonl mates.jsonl --cache-render --limit 6 -o first.pdf
+lichess-training mates --jsonl mates.jsonl --cache-render --limit 6 -o second.pdf
+```
+
+If the first PDF contains six puzzles, the next starts at 07 in the top left.
+When no new positions remain, the output file stays untouched. By default,
+numbering starts at 01 and print history is ignored.
+
+History is shared across sources, languages and layouts in
+`.mates-cache/render.sqlite3`. Use a different `--cache-dir` for a separate
+series. Positions match by piece placement, turn, castling rights and legal
+en passant target. Move counters and game links are ignored.
+`--refresh` preserves print history. Limited archive runs may rescan the
+archive to find enough new positions.
+
+To share only print history across devices, point `--render-cache-file` at a
+synced file. This enables `--cache-render` and leaves archives and collections
+in the local cache.
+
+```sh
+lichess-training mates --jsonl mates.jsonl --limit 6 -o next.pdf \
+  --render-cache-file ~/Dropbox/chess/render.sqlite3
+```
+
+To continue an existing series, copy its closed `render.sqlite3` file to
+the synced folder first. A new file starts at 01. Use one device at a time
+and wait for synchronization to finish before switching.
+
 ## Selection criteria
 
 Each JSON line contains a unique position (FEN), a link to the game at
@@ -51,7 +85,9 @@ The solution can differ from what the players played.
   shorter distances first and considers every defense to the proposed attack.
   Only standard games with a matching Lichess mate annotation and complete
   move evaluations (except the final checkmate) are considered.
-- `--pieces` counts all pieces including kings at the start of the solution.
+- `--min-pieces` and `--max-pieces` set inclusive bounds on the number of pieces
+  at the start of the solution, including kings. They default to 3 and 32.
+  Set both to the same value for an exact count.
   `--piece` filters the piece moved on the last move of the returned line,
   after any promotion. Other equally short solutions or defenses may use
   different pieces. The collector reports one line per position.
@@ -78,7 +114,14 @@ Generate a worksheet directly or print a saved JSONL collection.
 ```sh
 lichess-training mates --month 2013-01 --mate 2 --limit 6 --pdf practice.pdf
 lichess-training mates --jsonl mates.jsonl -o puzzles.pdf --per-page 8
+lichess-training mates --jsonl mates.jsonl -o kids.pdf --lang RU --kids
 ```
+
+Use `--lang EN` (default) or `--lang RU` for worksheet descriptions.
+Add `--kids` in either language for short uppercase instructions such as
+**WHITE TO MOVE. MATE IN 2** or **ХОД БЕЛЫХ. МАТ В 2**.
+Russian PDFs require DejaVu Sans Bold, Liberation Sans Bold or Arial Bold
+in ReportLab's font search path.
 
 Choose six boards in portrait (default, 74 mm each)
 or eight in landscape (`--per-page 8`, 62 mm each).

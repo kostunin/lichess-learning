@@ -29,18 +29,25 @@ def collect(extra="", data=PGN):
 
 class CollectorTests(unittest.TestCase):
     def test_blunder(self):
-        row, = collect("--pieces 32 --piece queen --min-rating 1700 --speed blitz "
+        row, = collect("--min-pieces 32 --max-pieces 32 --piece queen --min-rating 1700 --speed blitz "
                        "--blunders 1 --origin blunder --max-acpl 30")
         self.assertEqual(row["uci"], ["d8h4"])
         self.assertEqual(row["adjusted_acpl"], {"white": 30, "black": 10})
         self.assertEqual(row["loss_cp"], 990)
 
     def test_rejections(self):
-        for option in ("--pieces 31", "--piece rook", "--min-rating 1701", "--speed bullet",
+        for option in ("--max-pieces 31", "--piece rook", "--min-rating 1701", "--speed bullet",
                        "--blunders 0", "--max-acpl 29", "--origin performance"):
             with self.subTest(option=option):
                 self.assertEqual(collect(option), [])
         self.assertEqual(collect(data=PGN.replace("[%eval -0.30]", "")), [])
+
+    def test_piece_range(self):
+        row, = collect("--min-pieces 31")
+        self.assertEqual(row["pieces"], 32)
+        for option in ("--min-pieces 2", "--max-pieces 33", "--min-pieces 18 --max-pieces 17"):
+            with self.subTest(option=option), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                collect(option)
 
     def test_performance(self):
         data = PGN.replace("-0.30", "0").replace("-0.10", "-9.90")

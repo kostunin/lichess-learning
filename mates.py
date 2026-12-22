@@ -4,8 +4,9 @@ import hashlib
 import io
 import json
 import re
+import sqlite3
 import sys
-from contextlib import contextmanager, ExitStack
+from contextlib import closing, contextmanager, ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
@@ -17,6 +18,8 @@ import zstandard
 from reportlab.graphics import renderPDF
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFError, TTFont
 from reportlab.pdfgen.canvas import Canvas
 from svglib.svglib import svg2rlg
 from tqdm import tqdm
@@ -203,7 +206,7 @@ def analyse(game, args):
         blunder = loss >= args.blunder_cp
         blunders += blunder
         if evaluation and evaluation.pov(board.turn).mate() == args.mate:
-            if args.pieces is None or len(board.piece_map()) == args.pieces:
+            if args.min_pieces <= len(board.piece_map()) <= args.max_pieces:
                 candidates.append((node, blunder, loss))
 
     if args.blunders is not None and blunders != args.blunders:
@@ -282,18 +285,36 @@ def define_pieces(pdf):
         pdf.endForm()
 
 
-def puzzle(pdf, number, board, row, per_page):
+def russian_font():
+    for name in ("DejaVuSans-Bold", "LiberationSans-Bold", "arialbd"):
+        try:
+            pdfmetrics.registerFont(TTFont(name, name + ".ttf"))
+            return name
+        except TTFError:
+            continue
+    raise ValueError("Russian worksheets require DejaVu Sans Bold, Liberation Sans Bold or Arial Bold")
+
+
+def caption(white, mate, lang, kids):
+    if lang == "RU":
+        side = "белых" if white else "чёрных"
+        text = f"Ход {side}. Мат в {mate}"
+    else:
+        side = "White" if white else "Black"
+        text = f"{side} to move. Mate in {mate}" if kids else f"{side} to move and mate in {mate}"
+    return text.upper() if kids else text
+
+
+def puzzle(pdf, slot, board, row, per_page, description, font, kids):
     columns = 2 if per_page == 6 else 4
     width, height = A4 if per_page == 6 else landscape(A4)
-    slot = (number - 1) % per_page
     pitch_x = (width - 20 * mm) / columns
     pitch_y = (height - 18 * mm) / (per_page // columns)
     size = (74 if per_page == 6 else 62) * mm
     x = 12 * mm + (slot % columns + 0.5) * pitch_x - size / 2
     y = height - 9 * mm - (slot // columns + 0.5) * pitch_y - size / 2 - 3 * mm
-    side = "White" if board.turn else "Black"
-    description = f"{number:02d}   {side} to move and mate in {row['mate']}"
-    pdf.setFont("Helvetica-Bold", 10)
+    font_size = min(12 if kids else 10, size / pdf.stringWidth(description, font, 1))
+    pdf.setFont(font, font_size)
     pdf.drawString(x, y + size + 7 * mm, description)
     url = row["url"]
     baseline = y + size + 2.5 * mm
@@ -329,22 +350,60 @@ def draw_board(pdf, board):
     pdf.rect(0, 0, BOARD, BOARD)
 
 
-def render(stream, output, per_page=6, progress=None):
+def position_key(fen):
+    # Move counters do not affect puzzle identity.
+    return " ".join(fen.split()[:4])
+
+
+@contextmanager
+def render_history(args):
+    if not args.cache_render:
+        yield None
+        return
+    path = args.render_cache_file or args.cache_dir / "render.sqlite3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if args.pdf.resolve() == path.resolve():
+        raise ValueError("choose a PDF path separate from the render cache")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE IF NOT EXISTS printed (fen TEXT PRIMARY KEY)")
+        yield db
+
+
+def render(stream, output, per_page=6, progress=None, *, lang="EN", kids=False,
+           history=None, limit=None):
+    lang = lang.upper()
+    if lang not in ("EN", "RU"):
+        raise ValueError("expected EN or RU")
+    font = russian_font() if lang == "RU" else "Helvetica-Bold"
     pdf = Canvas(str(output), pagesize=A4 if per_page == 6 else landscape(A4))
-    pdf.setTitle("Checkmate practice")
+    pdf.setTitle("Задачи на мат" if lang == "RU" else "Checkmate practice")
     define_pieces(pdf)
     count = 0
-    for count, (board, row) in enumerate(positions(stream), 1):
-        puzzle(pdf, count, board, row, per_page)
+    offset = history.execute("SELECT COUNT(*) FROM printed").fetchone()[0] if history is not None else 0
+    for board, row in positions(stream):
+        if history is not None:
+            key = position_key(board.fen())
+            if not history.execute("INSERT OR IGNORE INTO printed VALUES (?)", (key,)).rowcount:
+                continue
+        description = caption(board.turn, row["mate"], lang, kids)
+        description = f"{offset + count + 1:02d}   {description}"
+        puzzle(pdf, count % per_page, board, row, per_page, description, font, kids)
+        count += 1
         if progress is not None:
             progress.update()
         if count % per_page == 0:
             pdf.showPage()
+        if count == limit:
+            break
+    if not count and history is not None:
+        return 0
     if not count:
         raise ValueError("no positions to print")
     if count % per_page:
         pdf.showPage()
     pdf.save()
+    return count
 
 
 def arguments(argv=None):
@@ -357,13 +416,21 @@ def arguments(argv=None):
     group.add_argument("--jsonl", type=Path, help="Render an existing collection (requires --pdf)")
     parser.add_argument("-o", "--pdf", "--output", type=Path, help="Write a worksheet instead of JSONL")
     parser.add_argument("--per-page", type=int, choices=(6, 8), default=6)
+    parser.add_argument("--lang", "--language", type=str.upper, choices=("EN", "RU"), default="EN",
+                        help="Worksheet language (default EN)")
+    parser.add_argument("--kids", action="store_true", help="Print simple uppercase puzzle descriptions")
     parser.add_argument("-q", "--quiet", action="store_true", help="Hide progress bars and status messages")
     parser.add_argument("--cache-dir", type=Path, default=Path(".mates-cache"))
+    parser.add_argument("--cache-render", "--render-cache", action="store_true",
+                        help="Skip previously printed positions and continue puzzle numbering")
+    parser.add_argument("--render-cache-file", type=Path, metavar="PATH",
+                        help="Use this SQLite file for print history (implies --cache-render)")
     cache = parser.add_mutually_exclusive_group()
     cache.add_argument("--no-cache", action="store_true", help="Stream without reading or writing caches")
     cache.add_argument("--refresh", action="store_true", help="Refresh the archive and selected collection")
     parser.add_argument("--mate", type=int, help="Exact number of attacking moves")
-    parser.add_argument("--pieces", type=int, help="Exact piece count including kings")
+    parser.add_argument("--min-pieces", type=int, default=3, help="Minimum piece count including kings (3)")
+    parser.add_argument("--max-pieces", type=int, default=32, help="Maximum piece count including kings (32)")
     parser.add_argument("--piece", choices=chess.PIECE_NAMES[1:])
     parser.add_argument("--blunders", type=int, help="Exact total for both sides")
     parser.add_argument("--speed", choices=["ultrabullet", "bullet", "blitz", "rapid", "classical", "correspondence"])
@@ -375,6 +442,13 @@ def arguments(argv=None):
     parser.add_argument("--nodes", type=int, default=250000, help="Search budget per candidate (250000)")
     parser.add_argument("--limit", type=int, help="Stop after this many unique positions")
     args = root.parse_args(argv)
+    if args.render_cache_file:
+        args.render_cache_file = args.render_cache_file.expanduser()
+        args.cache_render = True
+    if args.cache_render and (not args.pdf or args.no_cache):
+        parser.error("--cache-render requires --pdf and cannot be used with --no-cache")
+    if args.cache_render and args.limit is not None and args.limit < 1:
+        parser.error("limit must be positive")
     if args.pdf and (args.jsonl or args.pgn) and args.pdf.resolve() == (args.jsonl or args.pgn).resolve():
         parser.error("choose a separate PDF output path")
     if args.jsonl:
@@ -385,22 +459,26 @@ def arguments(argv=None):
         parser.error("--mate is required for collection")
     if args.month is not None and not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", args.month):
         parser.error("expected YYYY-MM")
-    for name in ("mate", "nodes", "limit", "blunder_cp", "pieces"):
+    for name in ("mate", "nodes", "limit", "blunder_cp"):
         if getattr(args, name) is not None and getattr(args, name) < 1:
             parser.error(f"{name} must be positive")
     if min(args.min_rating, args.max_acpl, args.blunders or 0) < 0:
         parser.error("rating, ACPL and blunders must be nonnegative")
-    if args.pieces and not 3 <= args.pieces <= 32:
-        parser.error("expected 3 to 32 pieces")
+    if not 3 <= args.min_pieces <= args.max_pieces <= 32:
+        parser.error("expected 3 <= --min-pieces <= --max-pieces <= 32")
     return args
 
 
-def select(args):
+def select(args, history=None):
     seen = set()
     with source(args) as (stream, bar):
         for game in games(stream, args):
             for result in analyse(game, args):
-                key = tuple(result["fen"].split()[:4])
+                key = position_key(result["fen"])
+                if history is not None and history.execute(
+                    "SELECT 1 FROM printed WHERE fen = ?", (key,)
+                ).fetchone():
+                    continue
                 if key in seen:
                     continue
                 seen.add(key)
@@ -416,7 +494,10 @@ def select(args):
 
 def collection_path(args):
     # Include every selection option, independent of how the output is displayed.
-    excluded = {"quiet", "cache_dir", "refresh", "no_cache", "pdf", "per_page", "jsonl", "pgn"}
+    excluded = {
+        "quiet", "cache_render", "render_cache_file", "cache_dir", "refresh", "no_cache",
+        "pdf", "per_page", "lang", "kids", "jsonl", "pgn",
+    }
     key = {k: v for k, v in vars(args).items() if k not in excluded}
     key["version"] = 1
     if args.pgn:
@@ -426,7 +507,11 @@ def collection_path(args):
     return args.cache_dir / "collections" / f"{digest}.jsonl"
 
 
-def collection(args):
+def collection(args, history=None):
+    # A limited selection depends on the print history. Keep it out of the shared cache.
+    if history is not None and args.limit and history.execute("SELECT 1 FROM printed LIMIT 1").fetchone():
+        yield from select(args, history)
+        return
     if args.no_cache:
         yield from select(args)
         return
@@ -442,20 +527,24 @@ def collection(args):
             yield line
 
 
-def worksheet(args, stream):
-    with tqdm(desc="Render PDF", unit=" board", dynamic_ncols=True,
-              disable=args.quiet or not sys.stderr.isatty()) as bar:
-        render(stream, args.pdf, args.per_page, progress=bar)
-    status(args, f"Saved {args.pdf}")
+def worksheet(args):
+    with render_history(args) as history, tqdm(
+        desc="Render PDF", unit=" board", dynamic_ncols=True,
+        disable=args.quiet or not sys.stderr.isatty()
+    ) as bar:
+        source_rows = (args.jsonl.open(encoding="utf-8") if args.jsonl
+                       else closing(collection(args, history)))
+        with source_rows as stream:
+            count = render(stream, args.pdf, args.per_page, progress=bar, lang=args.lang,
+                           kids=args.kids, history=history,
+                           limit=args.limit if args.jsonl and args.cache_render else None)
+    status(args, f"Saved {args.pdf}" if count else "No new positions to print. PDF unchanged.")
 
 
 def main(argv=None):
     args = arguments(argv)
-    if args.jsonl:
-        with args.jsonl.open(encoding="utf-8") as stream:
-            worksheet(args, stream)
-    elif args.pdf:
-        worksheet(args, collection(args))
+    if args.pdf:
+        worksheet(args)
     else:
         for line in collection(args):
             print(line, end="", flush=True)
@@ -464,7 +553,7 @@ def main(argv=None):
 def cli(argv=None):
     try:
         main(argv)
-    except (OSError, ValueError, zstandard.ZstdError) as error:
+    except (OSError, ValueError, sqlite3.Error, zstandard.ZstdError) as error:
         sys.exit(str(error))
 
 
