@@ -1,0 +1,4 @@
+chess>=1.11.2,<3
+zstandard>=0.23,<1
+reportlab>=4,<6
+svglib>=1.5,<3
