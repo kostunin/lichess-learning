@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lichess-training"
+version = "0.1.0"
+description = "Create chess training materials from Lichess games"
+dynamic = ["dependencies"]
+
+[project.scripts]
+lichess-training = "mates:cli"
+
+[tool.setuptools]
+py-modules = ["mates"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}

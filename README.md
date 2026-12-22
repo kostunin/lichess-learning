@@ -4,20 +4,44 @@ A Python project for creating chess study materials from Lichess games.
 
 ## Collect forced mates
 
-Run in a Python 3.12 virtual environment. This example streams a small
+Activate a Python 3.12 virtual environment and install the CLI from the project root. This example downloads a small
 [Lichess monthly archive](https://database.lichess.org/) and stops at the
 first matching position.
 
 ```sh
-python -m pip install -r requirements.txt
-python collect_mates.py --month 2013-01 --mate 2 --pieces 17 --piece rook \
+python -m pip install -e .
+lichess-training mates --month 2013-01 --mate 2 --pieces 17 --piece rook \
   --blunders 1 --speed blitz --min-rating 1500 --limit 1 > mates.jsonl
 ```
 
 Replace `--month YYYY-MM` with `--pgn games.pgn.zst` or `--pgn games.pgn`
 to reuse a local archive. Recent monthly archives can be many gigabytes.
-Only the source and `--mate` are required. Run `python collect_mates.py --help`
+Only the source and `--mate` are required. Run `lichess-training mates --help`
 for all options and `python -m unittest` for offline tests.
+
+In a terminal, progress bars show download and scan sizes, the number of
+selected positions and PDF rendering progress. The scan measures bytes read
+and can stop early at `--limit`. Status messages and bars go to stderr, so
+redirecting stdout produces clean JSONL. Use `-q` or `--quiet` to hide progress
+and cache messages. Warnings and errors remain visible.
+
+## Cache
+
+By default, the first run downloads the **entire compressed monthly archive**
+to `.mates-cache/raw/` before analysis, even with `--limit 1`. Change filters
+to reuse this download. Local PGNs are read in place.
+
+Completed selections, including empty results, are saved as JSONL under
+`.mates-cache/collections/`. Repeating the same source, filters, search budget
+and limit skips analysis. Local files are identified by absolute path, size
+and modification time. PDF layout and output path do not affect selection.
+
+- Use `--cache-dir PATH` to choose another storage location.
+- Use `--no-cache` to stream directly and stop early without touching either cache.
+- Use `--refresh` to download the month again and rebuild the requested
+  selection. Other saved selections remain unchanged.
+
+## Selection criteria
 
 Each JSON line contains a unique position (FEN), a link to the game at
 that position, a verified solution in SAN and UCI, ratings and quality metrics.
@@ -49,11 +73,11 @@ The solution can differ from what the players played.
 
 ## Print A4 worksheets
 
-Install the dependencies above, then render the collector's output.
+Generate a worksheet directly or print a saved JSONL collection.
 
 ```sh
-python render_mates.py mates.jsonl -o practice.pdf
-python render_mates.py mates.jsonl -o puzzles.pdf --per-page 8
+lichess-training mates --month 2013-01 --mate 2 --limit 6 --pdf practice.pdf
+lichess-training mates --jsonl mates.jsonl -o puzzles.pdf --per-page 8
 ```
 
 Choose six boards in portrait (default, 74 mm each)

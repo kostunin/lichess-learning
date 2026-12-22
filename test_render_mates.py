@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from render_mates import render
+from mates import render
 
 
 class WorksheetTests(unittest.TestCase):

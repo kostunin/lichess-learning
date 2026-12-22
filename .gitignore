@@ -14,3 +14,7 @@ __pycache__/
 .aws/
 .agents/
 .codex/
+.mates-cache/
+*.egg-info/
+build/
+dist/
