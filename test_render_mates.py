@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from mates import arguments, caption, collection_path, main, puzzle, render
+from mates import arguments, caption, collection_path, define_pieces, main, puzzle, render
 
 
 class WorksheetTests(unittest.TestCase):
@@ -31,6 +31,28 @@ class WorksheetTests(unittest.TestCase):
         self.assertEqual(options.lang, "RU")
         self.assertTrue(options.kids)
         self.assertEqual(collection_path(arguments(base)), collection_path(options))
+
+    def test_piece_sets(self):
+        src = self.output.with_suffix(".jsonl")
+        src.write_text(self.row)
+        base = ["mates", "--month", "2013-01", "--mate", "2"]
+        default = arguments(base)
+        self.assertEqual(default.piece_set, "cburnett")
+        for style in ("cburnett", "anarcandy", "celtic", "fantasy", "spatial"):
+            with self.subTest(style=style):
+                option = ["--piece-set", style.upper()]
+                self.assertEqual(collection_path(default), collection_path(arguments(base + option)))
+                with patch("mates.define_pieces", wraps=define_pieces) as define:
+                    main(["mates", "--jsonl", str(src), "-o", str(self.output), "-q", *option])
+                self.assertEqual(define.call_args.args[1], style)
+                self.assertEqual(self.output.read_bytes().count(b"/Subtype /Form"), 12)
+
+    def test_anarcandy_credit_on_each_page(self):
+        with patch("mates.Canvas.drawCentredString") as draw:
+            render(io.StringIO(self.row * 7), self.output, piece_set="anarcandy")
+        credits = [call.args[2] for call in draw.call_args_list if "caderek" in call.args[2]]
+        self.assertEqual(len(credits), 2)
+        self.assertIn("CC BY-NC-SA 4.0", credits[0])
 
     def test_position_link(self):
         render(io.StringIO(self.row), self.output)
@@ -67,6 +89,25 @@ class WorksheetTests(unittest.TestCase):
                               (0, "02   BLACK TO MOVE. MATE IN 2")])
         self.assertIn(b"12345678", saved)
         self.assertNotIn(b"abcdefgh", saved)
+
+    def test_readonly_render_history(self):
+        src = self.output.with_suffix(".jsonl")
+        other = self.row.replace("4ppbp", "5pbp")
+        src.write_text(self.row + other + other)
+        history = src.parent / "render.sqlite3"
+        args = ["mates", "--jsonl", str(src), "--cache-dir", str(src.parent),
+                "-o", str(self.output), "-q"]
+        preview = [*args, "--cache-render-readonly"]
+        main(preview)
+        self.assertFalse(history.exists())
+        main([*args, "--cache-render", "--limit", "1"])
+        original = history.read_bytes()
+        with patch("mates.puzzle", wraps=puzzle) as draw:
+            main(preview)
+            main([*preview, "--render-cache-file", str(history)])
+            self.assertEqual(history.read_bytes(), original)
+            main([*args, "--cache-render"])
+            self.assertEqual([call.args[5][:2] for call in draw.call_args_list], ["02"] * 3)
 
     def test_shared_render_cache_file(self):
         root = self.output.parent

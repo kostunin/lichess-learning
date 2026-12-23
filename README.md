@@ -14,6 +14,10 @@ lichess-training mates --month 2013-01 --mate 2 --min-pieces 12 --max-pieces 17 
   --blunders 1 --speed blitz --min-rating 1500 --limit 1 > mates.jsonl
 ```
 
+If you installed the CLI before the custom piece sets were added, run
+`python -m pip install --no-deps -e .` once in the same virtual environment
+to register the `mates_pieces` package.
+
 Replace `--month YYYY-MM` with `--pgn games.pgn.zst` or `--pgn games.pgn`
 to reuse a local archive. Recent monthly archives can be many gigabytes.
 Only the source and `--mate` are required. Run `lichess-training mates --help`
@@ -54,6 +58,15 @@ lichess-training mates --jsonl mates.jsonl --cache-render --limit 6 -o second.pd
 If the first PDF contains six puzzles, the next starts at 07 in the top left.
 When no new positions remain, the output file stays untouched. By default,
 numbering starts at 01 and print history is ignored.
+
+Use `--cache-render-readonly` to preview the next worksheet without creating
+or updating print history. It implies `--cache-render` and also works with
+`--render-cache-file`. The PDF is still written and archive and collection
+caching work as usual.
+
+```sh
+lichess-training mates --jsonl mates.jsonl --cache-render-readonly --limit 6 -o preview.pdf
+```
 
 History is shared across sources, languages and layouts in
 `.mates-cache/render.sqlite3`. Use a different `--cache-dir` for a separate
@@ -119,8 +132,19 @@ Generate a worksheet directly or print a saved JSONL collection.
 ```sh
 lichess-training mates --month 2013-01 --mate 2 --limit 6 --pdf practice.pdf
 lichess-training mates --jsonl mates.jsonl -o puzzles.pdf --per-page 8
-lichess-training mates --jsonl mates.jsonl -o kids.pdf --lang RU --kids
+lichess-training mates --jsonl mates.jsonl -o kids.pdf --lang RU --kids --piece-set fantasy
 ```
+
+Choose `--piece-set cburnett` (default), `anarcandy`, `celtic`, `fantasy` or `spatial`.
+All sets work offline. Changing the style reuses the same collection and print history.
+
+[Anarcandy by caderek](https://github.com/lichess-org/lila/tree/master/public/piece/anarcandy)
+keeps its original colors and is for non-commercial use under
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+Each Anarcandy page includes a small credit in the footer.
+
+Celtic, Fantasy and Spatial are adapted from [Maurizio Monge’s Lichess pieces](https://github.com/lichess-org/lila/tree/master/public/piece)
+under the [MIT license](mates_pieces/LICENSE.txt), with solid grayscale fills and opaque strokes for print.
 
 Use `--lang EN` (default) or `--lang RU` for worksheet descriptions.
 Add `--kids` in either language for short uppercase instructions such as

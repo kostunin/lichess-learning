@@ -14,5 +14,11 @@ lichess-training = "mates:cli"
 [tool.setuptools]
 py-modules = ["mates"]
 
+[tool.setuptools.packages.find]
+include = ["mates_pieces*"]
+
+[tool.setuptools.package-data]
+mates_pieces = ["*/*.svg", "LICENSE.txt", "*/LICENSE.txt"]
+
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}

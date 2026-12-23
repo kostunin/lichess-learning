@@ -7,6 +7,7 @@ import re
 import sqlite3
 import sys
 from contextlib import closing, contextmanager, ExitStack
+from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
@@ -26,6 +27,7 @@ from tqdm import tqdm
 
 CELL = 10 * mm
 BOARD = 8 * CELL
+PIECE_SETS = ("cburnett", "anarcandy", "celtic", "fantasy", "spatial")
 
 
 @contextmanager
@@ -274,11 +276,18 @@ def positions(stream):
         yield board, row
 
 
-def define_pieces(pdf):
+def define_pieces(pdf, piece_set):
+    if piece_set not in PIECE_SETS:
+        raise ValueError(f"Unknown piece set: {piece_set}")
     # Store each vector symbol once and reuse it across the document.
     for symbol in "KQRBNPkqrbnp":
         piece = chess.Piece.from_symbol(symbol)
-        drawing = svg2rlg(io.BytesIO(chess.svg.piece(piece).encode()))
+        if piece_set == "cburnett":
+            svg = chess.svg.piece(piece).encode()
+        else:
+            color = "w" if piece.color else "b"
+            svg = (files("mates_pieces") / piece_set / f"{color}{symbol.upper()}.svg").read_bytes()
+        drawing = svg2rlg(io.BytesIO(svg))
         pdf.beginForm(symbol, 0, 0, CELL, CELL)
         pdf.scale(CELL / drawing.width, CELL / drawing.height)
         renderPDF.draw(drawing, pdf, 0, 0)
@@ -330,12 +339,12 @@ def puzzle(pdf, slot, board, row, per_page, description, font, kids):
 
 
 def draw_board(pdf, board):
-    pdf.setFont("Helvetica", 8)
+    pdf.setFont("Helvetica", 11)
     pdf.setStrokeGray(0.55)
     pdf.setLineWidth(0.35)
     for i in range(8):
-        pdf.drawCentredString((i + 0.5) * CELL, -10, chess.FILE_NAMES[i])
-        pdf.drawCentredString(-9, (i + 0.5) * CELL - 3, str(i + 1))
+        pdf.drawCentredString((i + 0.5) * CELL, -12, chess.FILE_NAMES[i])
+        pdf.drawCentredString(-9, (i + 0.5) * CELL - 4, str(i + 1))
         for j in range(8):
             pdf.saveState()
             pdf.translate(i * CELL, j * CELL)
@@ -361,24 +370,30 @@ def render_history(args):
         yield None
         return
     path = args.render_cache_file or args.cache_dir / "render.sqlite3"
-    path.parent.mkdir(parents=True, exist_ok=True)
     if args.pdf.resolve() == path.resolve():
         raise ValueError("choose a PDF path separate from the render cache")
-    with closing(sqlite3.connect(path)) as db, db:
+    if not args.cache_render_readonly:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(":memory:" if args.cache_render_readonly else path)) as db, db:
+        # Keep duplicate detection within the preview, including for JSONL input.
+        if args.cache_render_readonly and path.exists():
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as source_db:
+                source_db.backup(db)
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS printed (fen TEXT PRIMARY KEY)")
         yield db
 
 
 def render(stream, output, per_page=6, progress=None, *, lang="EN", kids=False,
-           history=None, limit=None):
+           piece_set="cburnett", history=None, limit=None):
     lang = lang.upper()
     if lang not in ("EN", "RU"):
         raise ValueError("expected EN or RU")
     font = russian_font() if lang == "RU" else "Helvetica-Bold"
-    pdf = Canvas(str(output), pagesize=A4 if per_page == 6 else landscape(A4))
+    page_size = A4 if per_page == 6 else landscape(A4)
+    pdf = Canvas(str(output), pagesize=page_size)
     pdf.setTitle("Задачи на мат" if lang == "RU" else "Checkmate practice")
-    define_pieces(pdf)
+    define_pieces(pdf, piece_set)
     count = 0
     offset = history.execute("SELECT COUNT(*) FROM printed").fetchone()[0] if history is not None else 0
     for board, row in positions(stream):
@@ -386,6 +401,11 @@ def render(stream, output, per_page=6, progress=None, *, lang="EN", kids=False,
             key = position_key(board.fen())
             if not history.execute("INSERT OR IGNORE INTO printed VALUES (?)", (key,)).rowcount:
                 continue
+        if piece_set == "anarcandy" and count % per_page == 0:
+            pdf.setFont("Helvetica", 7)
+            pdf.drawCentredString(page_size[0] / 2, 6 * mm,
+                                  "Anarcandy by caderek via Lichess | CC BY-NC-SA 4.0 | "
+                                  "https://creativecommons.org/licenses/by-nc-sa/4.0/")
         description = caption(board.turn, row["mate"], lang, kids)
         description = f"{offset + count + 1:02d}   {description}"
         puzzle(pdf, count % per_page, board, row, per_page, description, font, kids)
@@ -418,11 +438,15 @@ def arguments(argv=None):
     parser.add_argument("--per-page", type=int, choices=(6, 8), default=6)
     parser.add_argument("--lang", "--language", type=str.upper, choices=("EN", "RU"), default="EN",
                         help="Worksheet language (default EN)")
+    parser.add_argument("--piece-set", type=str.lower, choices=PIECE_SETS, default="cburnett",
+                        help="Worksheet piece style (default cburnett, anarcandy for non-commercial use)")
     parser.add_argument("--kids", action="store_true", help="Print simple uppercase puzzle descriptions")
     parser.add_argument("-q", "--quiet", action="store_true", help="Hide progress bars and status messages")
     parser.add_argument("--cache-dir", type=Path, default=Path(".mates-cache"))
     parser.add_argument("--cache-render", "--render-cache", action="store_true",
                         help="Skip previously printed positions and continue puzzle numbering")
+    parser.add_argument("--cache-render-readonly", action="store_true",
+                        help="Use print history without recording this PDF (implies --cache-render)")
     parser.add_argument("--render-cache-file", type=Path, metavar="PATH",
                         help="Use this SQLite file for print history (implies --cache-render)")
     cache = parser.add_mutually_exclusive_group()
@@ -446,6 +470,7 @@ def arguments(argv=None):
     args = root.parse_args(argv)
     if args.render_cache_file:
         args.render_cache_file = args.render_cache_file.expanduser()
+    if args.render_cache_file or args.cache_render_readonly:
         args.cache_render = True
     if args.cache_render and (not args.pdf or args.no_cache):
         parser.error("--cache-render requires --pdf and cannot be used with --no-cache")
@@ -504,8 +529,9 @@ def select(args, history=None):
 def collection_path(args):
     # Include every selection option, independent of how the output is displayed.
     excluded = {
-        "quiet", "cache_render", "render_cache_file", "cache_dir", "refresh", "no_cache",
-        "pdf", "per_page", "lang", "kids", "jsonl", "pgn",
+        "quiet", "cache_render", "cache_render_readonly", "render_cache_file",
+        "cache_dir", "refresh", "no_cache",
+        "pdf", "per_page", "lang", "kids", "piece_set", "jsonl", "pgn",
     }
     key = {k: v for k, v in vars(args).items() if k not in excluded}
     key["version"] = 1
@@ -545,7 +571,7 @@ def worksheet(args):
                        else closing(collection(args, history)))
         with source_rows as stream:
             count = render(stream, args.pdf, args.per_page, progress=bar, lang=args.lang,
-                           kids=args.kids, history=history,
+                           kids=args.kids, piece_set=args.piece_set, history=history,
                            limit=args.limit if args.jsonl and args.cache_render else None)
     status(args, f"Saved {args.pdf}" if count else "No new positions to print. PDF unchanged.")
 

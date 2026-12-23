@@ -1,0 +1,4 @@
+Anarcandy by caderek (https://github.com/caderek)
+Unmodified SVGs from https://github.com/lichess-org/lila/tree/master/public/piece/anarcandy
+Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+https://creativecommons.org/licenses/by-nc-sa/4.0/
